@@ -199,7 +199,8 @@ amrex::Real gas_velocity_error(
 //! the liquid cell below for the first gas cell, half of the target velocity two
 //! cells below for the second) where its magnitude exceeds that of the gas
 //! boundary velocity, otherwise the gas velocity. gas_vel is the gas boundary
-//! velocity (the filled field already includes these modifications).
+//! velocity (the filled field already includes these modifications). Mixed
+//! cells: vof-weighted target and gas velocity.
 void make_target_velocity(
     kynema_sgf::Field& ow_velocity,
     kynema_sgf::Field& velocity,
@@ -234,6 +235,19 @@ void make_target_velocity(
                 v(i, j, k, n) = (has_cand && std::abs(cand) > std::abs(gvel[n]))
                                     ? cand
                                     : vel_arrs[nbx](i, j, k, n);
+            });
+        amrex::Gpu::streamSynchronize();
+        // Mixed cells (after gas cells, which read unmodified liquid targets):
+        // volume-weighted target and gas velocity
+        amrex::ParallelFor(
+            ow_vof(lev), amrex::IntVect(2), velocity.num_comp(),
+            [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k, int n) {
+                const amrex::Real fv = ow_vof_arrs[nbx](i, j, k);
+                if (fv > tol && fv < 1.0_rt - tol) {
+                    auto v = ow_vel_arrs[nbx];
+                    v(i, j, k, n) =
+                        fv * v(i, j, k, n) + (1.0_rt - fv) * gvel[n];
+                }
             });
     }
     amrex::Gpu::streamSynchronize();

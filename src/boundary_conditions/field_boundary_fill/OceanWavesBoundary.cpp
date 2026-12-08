@@ -143,8 +143,15 @@ void OceanWavesBoundary::set_velocity(
             amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
                 const amrex::IntVect iv{i, j, k};
                 for (int n = 0; n < numcomp; n++) {
-                    if (targ_vof(iv) > constants::VOF_TOL) {
-                        arr(iv, dcomp + n) = targ_arr(iv, orig_comp + n);
+                    const amrex::Real tvf = targ_vof(iv);
+                    if (tvf > constants::VOF_TOL) {
+                        // Mixed cells: volume-weighted wave and existing (gas)
+                        // velocity
+                        arr(iv, dcomp + n) =
+                            (tvf >= 1.0_rt - constants::VOF_TOL)
+                                ? targ_arr(iv, orig_comp + n)
+                                : tvf * targ_arr(iv, orig_comp + n) +
+                                      (1.0_rt - tvf) * arr(iv, dcomp + n);
                     } else {
                         // Gas-only cells above target liquid: candidate is the
                         // wave velocity of the liquid cell below (first gas
@@ -159,7 +166,8 @@ void OceanWavesBoundary::set_velocity(
                         } else if (
                             targ_vof.contains(i, j, k - 2) &&
                             targ_vof(i, j, k - 2) > constants::VOF_TOL) {
-                            cand = 0.5_rt * targ_arr(i, j, k - 2, orig_comp + n);
+                            cand =
+                                0.5_rt * targ_arr(i, j, k - 2, orig_comp + n);
                             has_cand = true;
                         }
                         if (has_cand &&
@@ -350,8 +358,15 @@ void OceanWavesBoundary::set_inflow_sibling_velocity(
                         const amrex::IntVect cc_below =
                             cc_iv - amrex::IntVect::TheDimensionVector(2);
 
-                        if (targ_vof(cc_iv) > constants::VOF_TOL) {
-                            marr(i, j, k, 0) = targ_arr(cc_iv, fdir);
+                        const amrex::Real tvf = targ_vof(cc_iv);
+                        if (tvf > constants::VOF_TOL) {
+                            // Mixed cells: volume-weighted wave and existing
+                            // (gas) face velocity
+                            marr(i, j, k, 0) =
+                                (tvf >= 1.0_rt - constants::VOF_TOL)
+                                    ? targ_arr(cc_iv, fdir)
+                                    : tvf * targ_arr(cc_iv, fdir) +
+                                          (1.0_rt - tvf) * marr(i, j, k, 0);
                         } else {
                             // Gas-only cells above target liquid: wave
                             // velocity of the liquid cell below (first gas
