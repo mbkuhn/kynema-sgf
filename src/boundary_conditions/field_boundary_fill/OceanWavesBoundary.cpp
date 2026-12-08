@@ -14,6 +14,18 @@ using namespace amrex::literals;
 
 namespace kynema_sgf {
 
+namespace {
+// Boundary velocity of a cell with target vof vf: wave velocity if full,
+// vof-weighted wave and gas velocity if mixed
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real mixed_velocity(
+    const amrex::Real vf, const amrex::Real u_wave, const amrex::Real u_gas)
+{
+    return (vf >= 1.0_rt - constants::VOF_TOL)
+               ? u_wave
+               : (vf * u_wave) + ((1.0_rt - vf) * u_gas);
+}
+} // namespace
+
 OceanWavesBoundary::OceanWavesBoundary(CFDSim& sim)
     : m_time(sim.time()), m_repo(sim.repo()), m_mesh(sim.mesh())
 {
@@ -144,30 +156,32 @@ void OceanWavesBoundary::set_velocity(
                 const amrex::IntVect iv{i, j, k};
                 for (int n = 0; n < numcomp; n++) {
                     const amrex::Real tvf = targ_vof(iv);
+                    const amrex::Real u_gas = arr(iv, dcomp + n);
                     if (tvf > constants::VOF_TOL) {
-                        // Mixed cells: volume-weighted wave and existing (gas)
-                        // velocity
-                        arr(iv, dcomp + n) =
-                            (tvf >= 1.0_rt - constants::VOF_TOL)
-                                ? targ_arr(iv, orig_comp + n)
-                                : tvf * targ_arr(iv, orig_comp + n) +
-                                      (1.0_rt - tvf) * arr(iv, dcomp + n);
+                        // Liquid or mixed cells
+                        arr(iv, dcomp + n) = mixed_velocity(
+                            tvf, targ_arr(iv, orig_comp + n), u_gas);
                     } else {
-                        // Gas-only cells above target liquid: candidate is the
-                        // wave velocity of the liquid cell below (first gas
-                        // cell) or half of it from two cells below (second gas
-                        // cell). It replaces the existing (gas) value only
-                        // where its magnitude is larger.
+                        // Gas cells above target liquid: boundary velocity of
+                        // the cell below (1st gas cell) or half of that from
+                        // two cells below (2nd), used only where larger in
+                        // magnitude than existing gas value. Gas value of this
+                        // cell stands in for that of the mixed cell below
                         bool has_cand = false;
                         amrex::Real cand = 0.0_rt;
                         if (targ_vof(iv + below) > constants::VOF_TOL) {
-                            cand = targ_arr(iv + below, orig_comp + n);
+                            cand = mixed_velocity(
+                                targ_vof(iv + below),
+                                targ_arr(iv + below, orig_comp + n), u_gas);
                             has_cand = true;
                         } else if (
                             targ_vof.contains(i, j, k - 2) &&
                             targ_vof(i, j, k - 2) > constants::VOF_TOL) {
-                            cand =
-                                0.5_rt * targ_arr(i, j, k - 2, orig_comp + n);
+                            cand = 0.5_rt *
+                                   mixed_velocity(
+                                       targ_vof(i, j, k - 2),
+                                       targ_arr(i, j, k - 2, orig_comp + n),
+                                       u_gas);
                             has_cand = true;
                         }
                         if (has_cand &&
@@ -359,33 +373,35 @@ void OceanWavesBoundary::set_inflow_sibling_velocity(
                             cc_iv - amrex::IntVect::TheDimensionVector(2);
 
                         const amrex::Real tvf = targ_vof(cc_iv);
+                        const amrex::Real u_gas = marr(i, j, k, 0);
                         if (tvf > constants::VOF_TOL) {
-                            // Mixed cells: volume-weighted wave and existing
-                            // (gas) face velocity
-                            marr(i, j, k, 0) =
-                                (tvf >= 1.0_rt - constants::VOF_TOL)
-                                    ? targ_arr(cc_iv, fdir)
-                                    : tvf * targ_arr(cc_iv, fdir) +
-                                          (1.0_rt - tvf) * marr(i, j, k, 0);
+                            // Liquid or mixed cells
+                            marr(i, j, k, 0) = mixed_velocity(
+                                tvf, targ_arr(cc_iv, fdir), u_gas);
                         } else {
-                            // Gas-only cells above target liquid: wave
-                            // velocity of the liquid cell below (first gas
-                            // cell) or half of it from two cells below
-                            // (second), used only where its magnitude exceeds
-                            // the existing (gas) face velocity
+                            // Gas cells above target liquid: boundary velocity
+                            // of the cell below (1st gas cell) or half of that
+                            // from two cells below (2nd), used only where
+                            // larger in magnitude than existing gas face
+                            // velocity. Gas value of this face stands in for
+                            // that of the mixed cell below
                             bool has_cand = false;
                             amrex::Real cand = 0.0_rt;
+                            const amrex::IntVect cc_below2 =
+                                cc_below -
+                                amrex::IntVect::TheDimensionVector(2);
                             if (targ_vof(cc_below) > constants::VOF_TOL) {
-                                cand = targ_arr(cc_below, fdir);
+                                cand = mixed_velocity(
+                                    targ_vof(cc_below),
+                                    targ_arr(cc_below, fdir), u_gas);
                                 has_cand = true;
                             } else if (
-                                targ_vof.contains(
-                                    cc_iv[0], cc_iv[1], cc_iv[2] - 2) &&
-                                targ_vof(cc_iv[0], cc_iv[1], cc_iv[2] - 2) >
-                                    constants::VOF_TOL) {
-                                cand = 0.5_rt * targ_arr(
-                                                    cc_iv[0], cc_iv[1],
-                                                    cc_iv[2] - 2, fdir);
+                                targ_vof.contains(cc_below2) &&
+                                targ_vof(cc_below2) > constants::VOF_TOL) {
+                                cand = 0.5_rt * mixed_velocity(
+                                                    targ_vof(cc_below2),
+                                                    targ_arr(cc_below2, fdir),
+                                                    u_gas);
                                 has_cand = true;
                             }
                             if (has_cand &&

@@ -194,13 +194,12 @@ amrex::Real gas_velocity_error(
     return error_total;
 }
 
-//! Expected inflow-boundary velocity: target velocity where the target has
-//! liquid; in gas-only cells, the candidate wave velocity (target velocity of
-//! the liquid cell below for the first gas cell, half of the target velocity two
-//! cells below for the second) where its magnitude exceeds that of the gas
-//! boundary velocity, otherwise the gas velocity. gas_vel is the gas boundary
-//! velocity (the filled field already includes these modifications). Mixed
-//! cells: vof-weighted target and gas velocity.
+//! Expected inflow-boundary velocity: target velocity in liquid cells,
+//! vof-weighted target and gas velocity in mixed cells; in gas-only cells, the
+//! candidate (boundary velocity of the cell below for the first gas cell, half
+//! of that two cells below for the second) where its magnitude exceeds that of
+//! the gas boundary velocity, otherwise the gas velocity. gas_vel is the gas
+//! boundary velocity (the filled field already includes these modifications).
 void make_target_velocity(
     kynema_sgf::Field& ow_velocity,
     kynema_sgf::Field& velocity,
@@ -225,11 +224,19 @@ void make_target_velocity(
                 const auto v = ow_vel_arrs[nbx];
                 bool has_cand = false;
                 amrex::Real cand = 0.0_rt;
+                // Boundary (vof-weighted if mixed) velocity of a liquid cell
+                auto bdy_vel = [=](int kk) {
+                    const amrex::Real fv = f(i, j, kk);
+                    return (fv >= 1.0_rt - tol)
+                               ? v(i, j, kk, n)
+                               : (fv * v(i, j, kk, n)) +
+                                     ((1.0_rt - fv) * gvel[n]);
+                };
                 if (f.contains(i, j, k - 1) && f(i, j, k - 1) > tol) {
-                    cand = v(i, j, k - 1, n);
+                    cand = bdy_vel(k - 1);
                     has_cand = true;
                 } else if (f.contains(i, j, k - 2) && f(i, j, k - 2) > tol) {
-                    cand = 0.5_rt * v(i, j, k - 2, n);
+                    cand = 0.5_rt * bdy_vel(k - 2);
                     has_cand = true;
                 }
                 v(i, j, k, n) = (has_cand && std::abs(cand) > std::abs(gvel[n]))
